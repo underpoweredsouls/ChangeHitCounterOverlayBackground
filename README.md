@@ -6,7 +6,7 @@ It also includes a simple batch script that launches both the executable and the
 
 ## Prerequisites
 
-- **AutoHitCounter:** This project is an extension of AutoHitCounter and requires it—specifically [gonlad-x's AutoHitCounterFork](https://github.com/gonlad-x/AutoHitCounterFork) version `1.4.0`. It may not be compatible with the main AutoHitCounter release or other versions (though it likely works).
+- **AutoHitCounter:** This project is an extension of AutoHitCounter and requires it—specifically [gonlad-x's AutoHitCounterFork](https://github.com/gonlad-x/AutoHitCounterFork) version `1.4.0`. It may not be compatible with the main AutoHitCounter release or other versions (though it likely works). Place the AutoHitCounter executable inside the parent folder of the repo.
 - **OBS Studio:** Version 28 or higher is required for the built-in WebSocket server.
 - **Hardware / OS:** OpenGL support on your machine is required by Raylib. The project is compiled on an x64-based processor and may not work on other architectures.
 
@@ -19,7 +19,7 @@ It also includes a simple batch script that launches both the executable and the
    1. Inside OBS, open the **Tools** dropdown in the top menu bar and click **WebSocket Server Settings**.
    2. Check **Enable WebSocket server** under *Plugin Settings* and **Enable Authentication** under *Server Settings*.
    3. Note the **Server Port** (default `4455`) and copy the generated **Server Password**.
-   4. Configure `changeimage.ps1`: Open it in a text editor. At the very top, you will see a `param()` section—fill in the fields according to the instructions in the comments (and optionally delete the comments marked by <##> ).
+   4. Configure `changeimage.ps1`: Open it in a text editor. At the very top, you will see a `param()` section—fill in the fields according to the instructions in the comments (and optionally delete the comments marked by # ).
 5. Run `hiddenLaunch.vbs` if you don't want any terminal windows open (or `launch.bat` if you don't mind), and enjoy!
 
 ## Notes, Extra Features and Disclosures
