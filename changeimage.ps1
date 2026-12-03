@@ -1,7 +1,7 @@
 param (
-    [string]$SourceName = "hitOverlay",
-    [string]$HostUri = "ws://127.0.0.1:4455",
-    [string]$Password = "b4atQeb48IYQULVS"
+    [string]$SourceName = "What your Overlay.html OBS Browser Source is called inside OBS",
+    [string]$HostUri = "format: ws://localhost:port . usually: ws://127.0.0.1:4455",
+    [string]$Password = "a5biEsf97XKQPOGV"
 )                                                                 
 
 #Full example:
