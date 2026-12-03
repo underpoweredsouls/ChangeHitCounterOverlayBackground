@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
+    <title>Auto Hit Counter Overlay</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        /* Main overlay container */
+        #overlay {
+            position: relative;
+            isolation: isolate;
+            /* keeps z-index: -1 inside #overlay */
+            display: flex;
+            flex-direction: column;
+        }
+
+        #background {
+            position: absolute;
+            inset: 0;
+            /* matches #overlay's exact width and current height */
+            overflow: hidden;
+            /* clips the image (not affected by overlay.style.overflow) */
+            z-index: -1;
+            pointer-events: none;
+        }
+
+        #dampen {
+            background-color: black;
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            pointer-events: none;
+            opacity: 0.5;
+        }
+
+        #background img {
+            width: 100%;
+            height: 100%;
+            object-position: top;
+            position: relative;
+            object-fit: cover;
+            display: block;
+            transition: opacity 1s ease 0.25s;
+            z-index: -3;
+        }
+
+        /* Body styling for transparent overlay */
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            color: #e0e0e0;
+            font-size: 16px;
+            overflow: hidden;
+            background-size: cover;
+            background-position: center;
+        }
+
+        /* Container that holds all split rows */
+        #splits {
+            overflow-y: clip;
+            background: linear-gradient(90deg, #fdb0c0 10%, rgb(255, 255, 255) 50%);
+            background-clip: text;
+            -webkit-background-clip: text;
+            color: transparent;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 1px 1px 2px;
+        }
+
+        /* Progress indicator formatting */
+        #progress {
+            color: #bbb;
+            font-size: 12px;
+        }
+
+        /* Attempt counter - purple when attempts > 0, white when 0 */
+        #attempts {
+            color: #FFF;
+            font-size: 13px;
+        }
+
+        /* Title bar above header */
+        #title {
+            padding: 6px 8px;
+            text-align: center;
+            font-weight: 600;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: linear-gradient(90deg, #fdb0c0 40%, rgb(255, 255, 255) 70%);
+            background-clip: text;
+            color: transparent;
+        }
+
+        /* Header row styling (Split / Hits / Diff / PB) */
+        .header {
+            display: grid;
+            padding: 4px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #bbb;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        /* Center align header columns except the first */
+        .header span:not(:first-child) {
+            text-align: center;
+            color: #bbb;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* Individual split row */
+        .split-row {
+            display: grid;
+            align-items: center;
+            padding: 0px 8px;
+            transition: background 0.2s ease, border-color 0.2s ease;
+            border-left: 3px solid transparent;
+        }
+
+        /* Split name column */
+        .split-row .col-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* Center align numeric columns */
+        .split-row .col-hits,
+        .split-row .col-diff,
+        .split-row .col-pb,
+        .split-row .col-boss-time {
+            text-align: center;
+        }
+
+        .split-row .col-boss-time {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* Boss phase sub-rows */
+        .split-row.phase-row {
+            font-size: 0.85em;
+        }
+
+        .split-row.phase-row .col-name {
+            padding-left: 18px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .split-row.phase-row.transition {
+            opacity: 0.7;
+            font-style: italic;
+        }
+
+        /* Current split when hit (red) */
+        .split-row.current.hit {
+            animation: highlight-red 0.3s ease-out;
+        }
+
+        @keyframes highlight-red {
+            from {
+                background: transparent;
+                border-left-color: transparent;
+            }
+        }
+
+        /* Current split when not hit (green) */
+        .split-row.current {
+            animation: highlight-green 0.3s ease-out;
+        }
+
+        @keyframes highlight-green {
+            from {
+                background: transparent;
+                border-left-color: transparent;
+            }
+        }
+
+        /* Parent category row */
+        .split-row.parent {
+            letter-spacing: 0.03em;
+            align-items: center;
+            border-left-color: transparent;
+            background: transparent;
+        }
+
+        /* Hide numbers only on the active group header (children are visible) */
+        .split-row.parent:not(.group-inactive) .col-hits,
+        .split-row.parent:not(.group-inactive) .col-diff,
+        .split-row.parent:not(.group-inactive) .col-pb,
+        .split-row.parent:not(.group-inactive) .col-boss-time {
+            visibility: hidden;
+        }
+
+        /* Collapsed rows hidden */
+        .split-row.collapsed {
+            display: none;
+        }
+
+        /* Diff colors - overridden dynamically */
+        .diff-pos {
+            color: #ff4c4c;
+        }
+
+        .diff-neg {
+            color: #00cc66;
+        }
+
+        .diff-zero {
+            color: #bbb;
+        }
+
+        /* Footer container */
+        .footer {
+            display: grid;
+            padding: 4px 8px 4px 10px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            font-size: 15px;
+            font-weight: 450;
+            color: #bbb;
+        }
+
+        /* Center align footer numeric columns */
+        .footer .col-hits,
+        .footer .col-diff,
+        .footer .col-pb,
+        .footer .col-boss-time {
+            text-align: center;
+        }
+
+        .footer .col-name {
+            display: flex;
+            align-items: center;
+        }
+
+        .footer .col-name .igt {
+            flex: 1;
+        }
+
+        /* In-game timer styling */
+        .igt {
+            font-size: 16px;
+            color: #c47fd4;
+        }
+
+        /* Run complete banner */
+        .run-complete {
+            text-align: center;
+            padding: 8px 12px;
+            margin-top: 6px;
+            font-size: 14px;
+            font-weight: 600;
+            color: #00cc66;
+            border-top: 1px solid rgba(0, 204, 102, 0.15);
+            background: rgba(0, 204, 102, 0.06);
+            letter-spacing: 0.05em;
+        }
+    </style>
+</head>
+
+<body>
+    <!-- Main overlay container -->
+    <div id="overlay">
+        <div id="background">
+            <div id="dampen"></div>
+            <img id="bgImage" src="./assets/images/aether4.jpg" alt="">
+        </div>
+        <!-- Title - shown above header when enabled -->
+        <div id="title" style="display:none;"></div>
+        <!-- Header row - columns injected by applyLayout() -->
+        <div class="header" id="header"></div>
+        <!-- Progress Bar -->
+        <div id="progressBar" style="display:none;">
+            <div id="progressBarFill"></div>
+        </div>
+        <!-- Split rows - injected by renderState() -->
+        <div id="splits"></div>
+        <!-- Footer row - IGT + run totals, injected by renderState() -->
+        <div class="footer" id="footer"></div>
+        <!-- Shown when the run is complete -->
+        <div class="run-complete" id="runComplete" style="display:none;">✓ Run Complete</div>
+    </div>
+
+    <script>
+        (function () {
+            const WS_URL = 'ws://localhost:16200';
+            const RECONNECT_INTERVAL = 3000;
+
+            const DEFAULTS = {
+                showAttempts: true,
+                prevSplits: 4,
+                nextSplits: 10,
+                showDiff: true,
+                showPb: true,
+                showIgt: true,
+                showBossTimer: true,
+                overlayWidth: 380,
+                overlayHeight: 500,
+                showProgress: true,
+                fontFamily: 'Segoe UI',
+                fontSize: 16,
+                rowHeight: 29,
+                backgroundOpacity: 0,
+                tableMode: false,
+                tableBorderThickness: 1,
+                tableBorderColor: 'rgba(255, 255, 255, 0.12)',
+                hitsCurrentColor: '#888888',
+                hitsClearedColor: '#00cc66',
+                hitsActiveColor: '#c8843a',
+                hitsFutureColor: '#888888',
+                rowHitColor: 'rgba(255, 76, 76, 0.17)',
+                rowClearedColor: 'rgba(0, 204, 102, 0.17)',
+                diffPosColor: '#ff4c4c',
+                diffNegColor: '#00cc66',
+                diffZeroColor: '#bbbbbb',
+                attemptsZeroColor: '#ffffff',
+                attemptsActiveColor: '#9D61A8',
+                headerTextColor: '#bbbbbb',
+                progressParenthesisColor: '#bbbbbb',
+                progressFirstSplitColor: '#bbbbbb',
+                progressNotFirstSplitColor: '#e0e0e0',
+                progressTotalColor: '#bbbbbb',
+                igtColor: '#c47fd4',
+                runCompleteBannerColor: '#00cc66',
+                fontBold: false,
+                fontItalic: false,
+                fontUnderline: false,
+                splitNameCurrentColor: '#e0e0e0',
+                splitNameColor: '#e0e0e0',
+                splitNameOnHitColor: '#e0e0e0',
+                splitNameOnHitlessColor: '#e0e0e0',
+                groupNameColor: '#999999',
+                groupHeaderFontFamily: 'Segoe UI',
+                groupHeaderFontSize: 13,
+                groupHeaderBold: true,
+                groupHeaderItalic: false,
+                groupHeaderUnderline: false,
+                groupHeaderHitsColor: '#888888',
+                groupHeaderHitsHighlightColor: '#c8843a',
+                groupHeaderPbColor: '#bbbbbb',
+                groupCollapseMode: 2,
+                pbColor: '#bbbbbb',
+                bossTimeColor: '#bbbbbb',
+                phaseColor: '#888888',
+                showFooterTotals: true,
+                groupProgressMode: 0,
+                igtFontFamily: 'Consolas',
+                igtFontSize: 17,
+                alternatingRows: 'rgba(255, 255, 255, 0.05)',
+                headerFontFamily: 'Segoe UI',
+                headerFontSize: 13,
+                showTitle: false,
+                titleText: '',
+                titleColor: '#e0e0e0',
+                titleFontFamily: 'Segoe UI',
+                titleFontSize: 20,
+                showRunComplete: true,
+                runCompleteText: '✓ Run Complete',
+                pbMatchesHit: false,
+                footerFontSize: 16,
+                footerFontFamily: 'Segoe UI',
+                footerHitFontColor: '#c8843a',
+                footerHitsCurrentColor: '#888888',
+                footerPbFontColor: '#bbbbbb',
+                dpbHighlightColor: '#ffe766',
+                showDpbHighlight: true,
+                customCss: '',
+                showProgressBar: false,
+                progressBarHeight: 5,
+                progressBarColor: '#c47fd4',
+                progressBarBgColor: 'rgba(255,255,255,0.08)',
+                showHeaderBorder: true,
+                headerBorderHeight: 1,
+                headerBorderColor: 'rgba(255,255,255,0.08)',
+                showFooterBorder: true,
+                footerBorderHeight: 1,
+                footerBorderColor: 'rgba(255,255,255,0.08)',
+                currentSplitColor: 'rgba(0, 204, 102, 0.06)',
+                currentSplitHitColor: 'rgba(255, 76, 76, 0.06)',
+                currentSplitBorderColor: '#00cc66',
+                currentSplitHitBorderColor: '#ff4c4c',
+                showSplitBorder: false,
+                splitBorderHeight: 1,
+                splitBorderColor: 'rgba(255, 255, 255, 0.08)',
+            };
+
+            let config = { ...DEFAULTS };
+
+            const saved = localStorage.getItem('overlayConfig');
+            if (saved) {
+                try {
+                    Object.assign(config, JSON.parse(saved));
+                } catch {
+                }
+            }
+
+            function applyLegacyGroupCollapse() {
+                if (config.groupCollapseMode === undefined || config.groupCollapseMode === null) {
+                    config.groupCollapseMode = config.collapseInactiveGroups === false ? 2 : 0;
+                } else {
+                    const n = Number(config.groupCollapseMode);
+                    config.groupCollapseMode = (n === 0 || n === 1 || n === 2) ? n : 0;
+                }
+            }
+
+            applyLegacyGroupCollapse();
+
+            const overlay = document.getElementById('overlay');
+            const headerEl = document.getElementById('header');
+            const splitsEl = document.getElementById('splits');
+            const runCompleteEl = document.getElementById('runComplete');
+
+            let ws = null;
+            let lastState = null;
+            let lastCurrentIndex = -1;
+
+            function connect() {
+                ws = new WebSocket(WS_URL);
+                ws.onopen = function () { };
+                ws.onclose = function () {
+                    setTimeout(connect, RECONNECT_INTERVAL);
+                };
+                ws.onerror = function () {
+                    ws.close();
+                };
+                ws.onmessage = function (event) {
+                    const msg = JSON.parse(event.data);
+                    if (msg.type === 'state') {
+                        lastState = msg.data;
+                        renderState(msg.data);
+                    } else if (msg.type === 'igt') {
+                        if (config.showIgt) {
+                            const igtEl = document.getElementById('igt');
+                            if (igtEl) igtEl.textContent = formatIgt(msg.data);
+                        }
+                    } else if (msg.type === 'config') {
+                        Object.assign(config, msg.data);
+                        applyLegacyGroupCollapse();
+                        localStorage.setItem('overlayConfig', JSON.stringify(config));
+                        applyLayout();
+                        if (lastState) renderState(lastState);
+                    }
+                };
+            }
+
+            function getVisibleRowCount() {
+                const h = config.overlayHeight > 0 ? config.overlayHeight : 420;
+                const rh = config.rowHeight > 0 ? config.rowHeight : 29;
+                return Math.floor((h - 60) / rh);
+            }
+
+            function getGridColumns() {
+                let cols = '3fr 0.5fr';
+                if (config.showDiff) cols += ' 0.5fr';
+                if (config.showPb) cols += ' 0.5fr';
+                if (config.showBossTimer) cols += ' 1.2fr';
+                return cols;
+            }
+
+            function formatIgt(igt) {
+                if (!igt) return '';
+                return igt.replace(/^0(\d:)/, '$1');
+            }
+
+            let dynamicStyleEl = null;
+
+            function applyDynamicStyles() {
+                if (!dynamicStyleEl) {
+                    dynamicStyleEl = document.createElement('style');
+                    document.head.appendChild(dynamicStyleEl);
+                }
+                const ghFam = config.groupHeaderFontFamily || config.fontFamily || 'Segoe UI';
+                const ghSize = (config.groupHeaderFontSize > 0) ? config.groupHeaderFontSize : 13;
+                const ghHits = config.groupHeaderHitsColor || config.hitsCurrentColor;
+                const ghPb = config.groupHeaderPbColor || config.pbColor;
+                dynamicStyleEl.textContent = `
+                .diff-pos { color: ${config.diffPosColor}; }
+                .diff-neg { color: ${config.diffNegColor}; }
+                .diff-zero { color: ${config.diffZeroColor}; }
+                .split-row:nth-child(even) { background: ${config.alternatingRows || 'transparent'}; }
+                .split-row.pb-dpbhighlight { border-left-color: ${config.dpbHighlightColor}; }
+                .table-mode .header,
+                .table-mode .split-row,
+                .table-mode .footer { border: ${config.tableBorderThickness}px solid ${config.tableBorderColor}; margin-bottom: -1px; }
+                .table-mode .split-row.current { border-left: ${config.tableBorderThickness}px solid ${config.currentSplitBorderColor}; }
+                .table-mode .split-row.current.hit { border-left: ${config.tableBorderThickness}px solid ${config.currentSplitHitBorderColor}; }
+                .table-mode .split-row { border-left-width: ${config.tableBorderThickness}px; }
+                .table-mode .split-row.current { animation-name: highlight-green-table; }
+                .table-mode .split-row.current.hit { animation-name: highlight-red-table; }
+                .split-row.current { background: ${config.currentSplitColor}; border-left-color: ${config.currentSplitBorderColor}; }
+                .split-row.hit { background: ${config.rowHitColor}; }
+                .split-row.cleared { background: ${config.rowClearedColor}; }
+                .split-row.current.hit { background: ${config.currentSplitHitColor}; border-left-color: ${config.currentSplitHitBorderColor}; }
+                .split-row:not(.table-mode *) { border-bottom: ${config.showSplitBorder ? `${config.splitBorderHeight}px solid ${config.splitBorderColor}` : 'none'}; }
+                .split-row { height: ${config.rowHeight}px; font-size: ${config.fontSize}px; }
+                .footer {
+                    font-family: ${config.footerFontFamily};
+                    font-size: ${config.footerFontSize}px;
+                    background: ${config.backgroundOpacity > 0 ? `rgba(0, 0, 0, ${config.backgroundOpacity})` : 'transparent'};
+                    border-top: ${config.showFooterBorder ? `${config.footerBorderHeight}px solid ${config.footerBorderColor}` : 'none'};
+                }
+                .run-complete {
+                    color: ${config.runCompleteBannerColor};
+                    border-top-color: ${config.runCompleteBannerColor};
+                    background: ${config.backgroundOpacity > 0
+                        ? `linear-gradient(${config.runCompleteBannerColor}14, ${config.runCompleteBannerColor}14), rgba(0, 0, 0, ${config.backgroundOpacity})`
+                        : `${config.runCompleteBannerColor}14`};
+                }
+                @keyframes highlight-red {
+                    from { background: transparent; border-left-color: transparent; }
+                    to { background: ${config.currentSplitHitColor}; border-left-color: ${config.currentSplitHitBorderColor}; }
+                }
+                @keyframes highlight-green {
+                    from { background: transparent; border-left-color: transparent; }
+                    to { background: ${config.currentSplitColor}; border-left-color: ${config.currentSplitBorderColor}; }
+                }
+                @keyframes highlight-red-table {
+                    from { background: transparent; border-left-color: transparent; border-left-width: ${config.tableBorderThickness}px; }
+                    to { background: ${config.currentSplitHitColor}; border-left-color: ${config.currentSplitHitBorderColor}; }
+                }
+                @keyframes highlight-green-table {
+                    from { background: transparent; border-left-color: transparent; border-left-width: ${config.tableBorderThickness}px; }
+                    to { background: ${config.currentSplitColor}; border-left-color: ${config.currentSplitBorderColor}; }
+                }
+                .split-row.current .col-name { color: ${config.splitNameCurrentColor}; }
+                .split-row .col-name { color: ${config.splitNameColor}; }
+                .split-row.hit .col-name { color: ${config.splitNameOnHitColor}; }
+                .split-row.cleared .col-name { color: ${config.splitNameOnHitlessColor}; }
+                .split-row.parent .col-name { color: ${config.groupNameColor}; }
+                .split-row.current .col-hits { color: ${config.hitsCurrentColor}; }
+                .split-row.cleared .col-hits { color: ${config.hitsClearedColor}; }
+                .split-row.hit .col-hits { color: ${config.hitsActiveColor}; }
+                .split-row.current.hit .col-hits { color: ${config.hitsActiveColor}; }
+                .split-row:not(.current):not(.cleared):not(.hit):not(.parent) .col-hits { color: ${config.hitsFutureColor}; }
+                .split-row .col-pb { color: ${config.pbColor}; }
+                .split-row.hit .col-pb { color: ${config.pbMatchesHit ? config.hitsActiveColor : config.pbColor}; }
+                .split-row.cleared .col-pb { color: ${config.pbMatchesHit ? config.hitsClearedColor : config.pbColor}; }
+                .split-row.current.hit .col-pb { color: ${config.pbMatchesHit ? config.hitsActiveColor : config.pbColor}; }
+                .split-row .col-boss-time { color: ${config.bossTimeColor}; font-family: ${config.igtFontFamily || 'Consolas, monospace'}; }
+                .split-row.phase-row .col-name, .split-row.phase-row .col-hits, .split-row.phase-row .col-boss-time { color: ${config.phaseColor}; }
+                .split-row.parent .col-hits { color: ${ghHits}; }
+                .split-row.parent .col-pb { color: ${ghPb}; }
+                .split-row.parent {
+                    font-family: ${ghFam};
+                    font-size: ${ghSize}px;
+                    font-weight: ${config.groupHeaderBold !== false ? 'bold' : 'normal'};
+                    font-style: ${config.groupHeaderItalic ? 'italic' : 'normal'};
+                    text-decoration: ${config.groupHeaderUnderline ? 'underline' : 'none'};
+                }
+                .footer .col-hits { color: ${config.footerHitFontColor}; }
+                .footer .col-pb { color: ${config.footerPbFontColor}; }
+                #overlay, .split-row:not(.parent), .footer {
+                    font-weight: ${config.fontBold ? 'bold' : 'normal'};
+                    font-style: ${config.fontItalic ? 'italic' : 'normal'};
+                    text-decoration: ${config.fontUnderline ? 'underline' : 'none'};
+                    font-family: ${config.fontFamily};
+                }
+                .header {
+                    color: ${config.headerTextColor};
+                    font-family: ${config.headerFontFamily};
+                    font-size: ${config.headerFontSize}px;
+                    font-weight: ${config.fontBold ? 'bold' : 'normal'};
+                    font-style: ${config.fontItalic ? 'italic' : 'normal'};
+                    text-decoration: ${config.fontUnderline ? 'underline' : 'none'};
+                    border-bottom: ${config.showHeaderBorder ? `${config.headerBorderHeight}px solid ${config.headerBorderColor}` : 'none'};
+                }
+                #progress { font-size: ${config.headerFontSize + 1}px; }
+                .group-progress { color: ${config.headerTextColor || '#bbbbbb'}; font-size: ${Math.max(10, (config.groupHeaderFontSize || 13) - 1)}px; font-weight: normal; }
+                #attempts { font-size: ${config.headerFontSize + 2}px; }
+                .header span:not(:first-child) { color: ${config.headerTextColor}; }
+                .igt { color: ${config.igtColor}; font-family: ${config.igtFontFamily || 'Consolas, monospace'}; font-size: ${config.igtFontSize || 16}px; }
+                #title { color: ${config.titleColor}; font-family: ${config.titleFontFamily || 'Segoe UI'}; font-size: ${config.titleFontSize || 18}px; }
+                #progressBar { height: ${config.progressBarHeight}px; background: ${config.progressBarBgColor}; }
+                #progressBarFill { height: 100%; background: ${config.progressBarColor}; transition: width 0.2s ease; }
+                `;
+            }
+
+            let customCssElement = null;
+
+            function applyCustomCss() {
+                const customCss = (config.customCss || '').trim();
+                if (!customCss) {
+                    if (customCssElement && customCssElement.parentNode) {
+                        customCssElement.parentNode.removeChild(customCssElement);
+                    }
+                    customCssElement = null;
+                    return;
+                }
+
+                if (!customCssElement) {
+                    customCssElement = document.createElement('style');
+                    document.head.appendChild(customCssElement);
+                }
+
+                customCssElement.textContent = customCss;
+            }
+
+            function applyLayout() {
+                const cols = getGridColumns();
+                headerEl.style.gridTemplateColumns = cols;
+                document.getElementById('footer').style.gridTemplateColumns = cols;
+                document.getElementById('progressBar').style.display = config.showProgressBar ? 'block' : 'none';
+
+                overlay.style.background = config.backgroundOpacity > 0
+                    ? `rgba(0, 0, 0, ${config.backgroundOpacity})`
+                    : 'transparent';
+
+                overlay.classList.toggle('table-mode', config.tableMode);
+
+                overlay.style.width = config.overlayWidth + 'px';
+                overlay.style.height = 'auto';
+                overlay.style.maxHeight = 'none';
+                overlay.style.overflow = 'visible';
+
+                applyDynamicStyles();
+                applyCustomCss();
+
+                const titleEl = document.getElementById('title');
+                if (config.showTitle && config.titleText) {
+                    titleEl.textContent = config.titleText;
+                    titleEl.style.display = 'block';
+                } else {
+                    titleEl.style.display = 'none';
+                }
+
+                const progressHtml = config.showProgress ? ` <span id="progress"></span>` : '';
+                const attemptsHtml = config.showAttempts ? ` <span id="attempts"></span>` : '';
+                headerEl.innerHTML = `<span>Split${progressHtml}${attemptsHtml}</span><span>Hits</span>`
+                    + (config.showDiff ? '<span>Diff</span>' : '')
+                    + (config.showPb ? '<span>PB</span>' : '')
+                    + (config.showBossTimer ? '<span>Time</span>' : '');
+            }
+
+            function computeGroupVisibility(allSplits, currentIndex) {
+                const hasGroups = allSplits.some(s => s.isParent);
+                if (!hasGroups) return null;
+
+                const groupOf = new Array(allSplits.length).fill(-1);
+                let currentGroup = -1;
+
+                for (let i = 0; i < allSplits.length; i++) {
+                    if (allSplits[i].isParent) currentGroup++;
+                    groupOf[i] = currentGroup;
+                }
+
+                const anchor = currentIndex >= 0 ? currentIndex : 0;
+                const activeGroup = groupOf[anchor];
+
+                const groupTotals = {};
+                for (let i = 0; i < allSplits.length; i++) {
+                    const s = allSplits[i];
+                    if (s.isParent) continue;
+                    const g = groupOf[i];
+                    if (!groupTotals[g]) groupTotals[g] = { hits: 0, pb: 0 };
+                    groupTotals[g].hits += s.hits ?? 0;
+                    groupTotals[g].pb += s.pb ?? 0;
+                }
+
+                for (const g of Object.keys(groupTotals)) {
+                    const t = groupTotals[g];
+                    t.diff = t.hits - t.pb;
+                }
+
+                return { groupOf, activeGroup, groupTotals };
+            }
+
+            function computeGroupProgressStrings(allSplits, groupOf, activeGroup, anchorIdx, mode) {
+                const eff = allSplits.findIndex(s => s.isCurrent);
+                const resolved = eff >= 0 ? eff : anchorIdx;
+
+                const childrenByGroup = {};
+                for (let i = 0; i < allSplits.length; i++) {
+                    if (allSplits[i].isParent) continue;
+                    const g = groupOf[i];
+                    if (!childrenByGroup[g]) childrenByGroup[g] = [];
+                    childrenByGroup[g].push(i);
+                }
+
+                const out = {};
+                for (const g of Object.keys(childrenByGroup)) {
+                    const gi = Number(g);
+                    if (mode === 1 && gi !== activeGroup) {
+                        out[gi] = '';
+                        continue;
+                    }
+
+                    const children = childrenByGroup[g];
+                    const total = children.length;
+                    let cur;
+                    if (children.includes(resolved)) {
+                        cur = children.indexOf(resolved) + 1;
+                    } else if (gi < activeGroup) {
+                        cur = total;
+                    } else if (gi > activeGroup) {
+                        cur = 0;
+                    } else {
+                        let last = 0;
+                        for (const idx of children) {
+                            if (idx < resolved) last = children.indexOf(idx) + 1;
+                        }
+                        cur = last;
+                    }
+
+                    out[gi] = ` (${cur}/${total})`;
+                }
+                return out;
+            }
+
+            function computeVisibleRowWindow(anchorPos, totalRows, maxRows) {
+                const prevAvailable = anchorPos;
+                const nextAvailable = totalRows - anchorPos - 1;
+                const prevWanted = config.prevSplits;
+                const nextWanted = config.nextSplits;
+
+                const prevActual = Math.min(prevWanted, prevAvailable);
+                const nextActual = Math.min(nextWanted + (prevWanted - prevActual), nextAvailable);
+                const prevFinal = Math.min(prevWanted + (nextWanted - Math.min(nextWanted, nextAvailable)), prevAvailable);
+
+                let start = Math.max(0, anchorPos - prevFinal);
+                let end = Math.min(totalRows, anchorPos + nextActual + 1);
+
+                if (end - start > maxRows) {
+                    if (anchorPos - start >= maxRows) {
+                        start = Math.max(0, anchorPos - Math.min(prevFinal, maxRows - 1));
+                    }
+                    end = Math.min(totalRows, start + maxRows);
+                }
+
+                return { start, end };
+            }
+
+            function buildCollapseVisibleIndices(allSplits, groupOf, activeGroup, mode) {
+                const indices = [];
+                for (let i = 0; i < allSplits.length; i++) {
+                    const s = allSplits[i];
+                    const g = groupOf[i];
+                    const inActive = g === activeGroup;
+                    const inFuture = g > activeGroup;
+                    if (s.isParent) {
+                        indices.push(i);
+                    } else if (mode === 1 ? (inActive || inFuture) : inActive) {
+                        indices.push(i);
+                    }
+                }
+                return indices;
+            }
+
+            function findActiveGroupHeaderIndex(allSplits, groupOf, activeGroup) {
+                for (let i = 0; i < allSplits.length; i++) {
+                    if (allSplits[i].isParent && groupOf[i] === activeGroup) return i;
+                }
+                return -1;
+            }
+
+            function shouldPinActiveGroupHeader(activeHeaderPos, windowStart, renderIndices, activeHeaderIndex) {
+                return activeHeaderPos >= 0
+                    && activeHeaderPos < windowStart
+                    && !renderIndices.includes(activeHeaderIndex);
+            }
+
+            function renderState(state) {
+                const cols = getGridColumns();
+                let html = '';
+
+                const allSplits = state.splits;
+                const currentIndex = allSplits.findIndex(s => s.isCurrent);
+                const total = allSplits.length;
+                const maxRows = getVisibleRowCount();
+
+                if (currentIndex >= 0) lastCurrentIndex = currentIndex;
+
+                const anchor = currentIndex >= 0 ? currentIndex : lastCurrentIndex >= 0 ? lastCurrentIndex : 0;
+
+                const progressModeRaw = config.groupProgressMode;
+                const progressMode = (progressModeRaw !== undefined && progressModeRaw !== null)
+                    ? Number(progressModeRaw) : 0;
+                const normalizedProgressMode = (progressMode === 0 || progressMode === 1 || progressMode === 2)
+                    ? progressMode : 0;
+                const hasGroups = allSplits.some(s => s.isParent);
+                const gvProgress = hasGroups ? computeGroupVisibility(allSplits, anchor) : null;
+                const groupProgressStrings = gvProgress && normalizedProgressMode > 0
+                    ? computeGroupProgressStrings(
+                        allSplits,
+                        gvProgress.groupOf,
+                        gvProgress.activeGroup,
+                        anchor,
+                        normalizedProgressMode)
+                    : null;
+
+                const dpbIndex = state.distancePb ?? -1;
+                const isBeatingDpb = currentIndex >= 0 && currentIndex > dpbIndex && state.totalHits === 0;
+                const dpbHighlightIndex = (dpbIndex < 0 || !config.showDpbHighlight || state.isRunComplete || isBeatingDpb)
+                    ? -1
+                    : dpbIndex;
+
+                let collapseMode = Number(config.groupCollapseMode);
+                if (collapseMode !== 0 && collapseMode !== 1 && collapseMode !== 2) collapseMode = 0;
+
+                const groupInfo = collapseMode !== 2
+                    ? computeGroupVisibility(allSplits, anchor)
+                    : null;
+
+                if (groupInfo) {
+                    const { groupOf, activeGroup, groupTotals } = groupInfo;
+                    const visibleIndices = buildCollapseVisibleIndices(allSplits, groupOf, activeGroup, collapseMode);
+                    if (visibleIndices.length > 0) {
+                        let anchorPos = visibleIndices.indexOf(anchor);
+                        if (anchorPos < 0) {
+                            let best = 0;
+                            for (let p = 0; p < visibleIndices.length; p++) {
+                                if (visibleIndices[p] <= anchor) best = p;
+                                else break;
+                            }
+                            anchorPos = best;
+                        }
+
+                        const activeHeaderIndex = findActiveGroupHeaderIndex(allSplits, groupOf, activeGroup);
+                        const activeHeaderPos = activeHeaderIndex >= 0 ? visibleIndices.indexOf(activeHeaderIndex) : -1;
+
+                        const { start: wStart, end: wEnd } = computeVisibleRowWindow(
+                            anchorPos,
+                            visibleIndices.length,
+                            maxRows
+                        );
+                        const shouldPinActiveHeader = shouldPinActiveGroupHeader(
+                            activeHeaderPos,
+                            wStart,
+                            visibleIndices.slice(wStart, wEnd),
+                            activeHeaderIndex
+                        );
+                        const effectiveStart = (shouldPinActiveHeader && wStart < anchorPos) ? (wStart + 1) : wStart;
+                        let renderIndices = visibleIndices.slice(effectiveStart, wEnd);
+
+                        if (shouldPinActiveHeader) {
+                            renderIndices.unshift(activeHeaderIndex);
+                            const allowedRows = maxRows + 1;
+                            if (renderIndices.length > allowedRows) {
+                                let trimAt = -1;
+                                for (let r = renderIndices.length - 1; r >= 0; r--) {
+                                    const idx = renderIndices[r];
+                                    if (idx !== anchor && idx !== activeHeaderIndex) {
+                                        trimAt = r;
+                                        break;
+                                    }
+                                }
+                                if (trimAt === -1) trimAt = renderIndices.length - 1;
+                                renderIndices.splice(trimAt, 1);
+                            }
+                        }
+
+                        for (const i of renderIndices) {
+                            const s = allSplits[i];
+                            const g = groupOf[i];
+                            const inactiveParent = s.isParent && (collapseMode === 0
+                                ? g !== activeGroup
+                                : g < activeGroup);
+                            const showGroupSums = normalizedProgressMode === 2;
+                            const totals = (s.isParent && inactiveParent && showGroupSums) ? (groupTotals[g] ?? null) : null;
+                            const nameSuffix = s.isParent && groupProgressStrings
+                                ? (groupProgressStrings[g] || '')
+                                : '';
+                            html += buildRow(s, cols, i, currentIndex, dpbHighlightIndex, false, inactiveParent, totals, nameSuffix);
+                        }
+                    }
+                } else {
+                    const { start, end } = computeVisibleRowWindow(anchor, total, maxRows);
+                    const windowed = allSplits.slice(start, end);
+                    for (let i = 0; i < windowed.length; i++) {
+                        const idx = start + i;
+                        const s = windowed[i];
+                        const g = gvProgress ? gvProgress.groupOf[idx] : -1;
+                        const nameSuffix = s.isParent && groupProgressStrings && g >= 0
+                            ? (groupProgressStrings[g] || '')
+                            : '';
+                        html += buildRow(s, cols, idx, currentIndex, dpbHighlightIndex, false, false, null, nameSuffix);
+                    }
+                }
+
+                splitsEl.innerHTML = html;
+
+                const progressBarEl = document.getElementById('progressBarFill');
+                if (progressBarEl && config.showProgressBar) {
+                    const children = state.splits.filter(s => !s.isParent);
+                    const doneCount = children.filter((s, i) => i < children.findIndex(s => s.isCurrent)).length;
+                    const pct = children.length > 0 ? (doneCount / children.length) * 100 : 0;
+                    progressBarEl.style.width = pct + '%';
+                }
+
+                const footerEl = document.getElementById('footer');
+                const progressEl = document.getElementById('progress');
+                if (progressEl && !state.isRunComplete) {
+                    const children = state.splits.filter(s => !s.isParent);
+                    const current = children.findIndex(s => s.isCurrent) + 1;
+                    const totalChildren = children.length;
+                    const currentColor = current === 1 ? config.progressFirstSplitColor : config.progressNotFirstSplitColor;
+                    progressEl.innerHTML =
+                        `<span style="color:${config.progressParenthesisColor}">(</span>` +
+                        `<span style="color:${currentColor}">${current}</span>` +
+                        `<span style="color:${config.progressParenthesisColor}">/</span>` +
+                        `<span style="color:${config.progressTotalColor}">${totalChildren}</span>` +
+                        `<span style="color:${config.progressParenthesisColor}">)</span>`;
+                }
+
+                const attemptsEl = document.getElementById('attempts');
+                if (attemptsEl && state.attemptCount != null) {
+                    attemptsEl.textContent = `#${state.attemptCount}`;
+                    attemptsEl.style.color = state.attemptCount > 0
+                        ? config.attemptsActiveColor
+                        : config.attemptsZeroColor;
+                }
+
+                const igtHtml = config.showIgt
+                    ? `<span class="igt" id="igt">${formatIgt(state.inGameTime ?? '')}</span>`
+                    : `<span id="igt"></span>`;
+                const diffClass = state.totalDiff > 0 ? 'diff-pos' : state.totalDiff < 0 ? 'diff-neg' : 'diff-zero';
+                const diffText = state.totalDiff > 0 ? `+${state.totalDiff}` : `${state.totalDiff}`;
+                const totalHitsColor = state.totalHits > 0
+                    ? config.footerHitFontColor
+                    : config.footerHitsCurrentColor;
+
+                footerEl.innerHTML =
+                    `<span class="col-name">${igtHtml}</span>
+                    ${config.showFooterTotals ? `
+                        <span class="col-hits" style="color:${totalHitsColor}">${state.totalHits}</span>
+                        ${config.showDiff ? `<span class="col-diff ${diffClass}">${diffText}</span>` : ''}
+                        ${config.showPb ? `<span class="col-pb">${state.totalPb}</span>` : ''}
+                    ` : ''}`;
+
+                runCompleteEl.style.display = (state.isRunComplete && config.showRunComplete) ? 'block' : 'none';
+                runCompleteEl.textContent = config.runCompleteText?.trim() || '✓ Run Complete';
+            }
+
+            function escapeHtml(text) {
+                const div = document.createElement('div');
+                div.appendChild(document.createTextNode(text));
+                return div.innerHTML;
+            }
+
+            function buildRow(s, cols, index, currentIndex, dpbHighlightIndex, collapsed, inactiveParent, totals, groupNameSuffix) {
+                const nameExtra = groupNameSuffix || '';
+                let nameHtml;
+                if (s.isParent && nameExtra) {
+                    nameHtml = `${escapeHtml(s.name)}<span class="group-progress">${nameExtra}</span>`;
+                } else {
+                    nameHtml = escapeHtml(s.name) + nameExtra;
+                }
+                const current = s.isCurrent ? ' current' : '';
+                const parent = s.isParent ? ' parent' : '';
+                const diffClass = s.diff > 0 ? 'diff-pos' : s.diff < 0 ? 'diff-neg' : 'diff-zero';
+                const diffText = s.diff > 0 ? `+${s.diff}` : `${s.diff}`;
+                const isPast = currentIndex === -1 ? true : index < currentIndex;
+                const cleared = isPast && !s.isParent && s.hits === 0 ? ' cleared' : '';
+                const hit = (isPast && !s.isParent && s.hits > 0) || (s.isCurrent && s.hits > 0) ? ' hit' : '';
+                const dpbhighlight = index === dpbHighlightIndex ? ' pb-dpbhighlight' : '';
+                const collapsedClass = collapsed ? ' collapsed' : '';
+                const inactiveClass = inactiveParent ? ' group-inactive' : '';
+
+                let hitsCell, diffCell, pbCell, bossTimeCell;
+
+                if (totals) {
+                    const tDiffClass = totals.diff > 0 ? 'diff-pos' : totals.diff < 0 ? 'diff-neg' : 'diff-zero';
+                    const tDiffText = totals.diff > 0 ? `+${totals.diff}` : `${totals.diff}`;
+                    const ghHighlight = config.groupHeaderHitsHighlightColor || config.hitsActiveColor;
+                    const hitsStyle = totals.hits > 0 ? `style="color:${ghHighlight}"` : '';
+                    hitsCell = `<span class="col-hits" ${hitsStyle}>${totals.hits}</span>`;
+                    diffCell = config.showDiff ? `<span class="col-diff ${tDiffClass}">${tDiffText}</span>` : '';
+                    pbCell = config.showPb ? `<span class="col-pb">${totals.pb}</span>` : '';
+                    bossTimeCell = config.showBossTimer ? `<span class="col-boss-time"></span>` : '';
+                } else if (s.isParent && inactiveParent && Number(config.groupProgressMode) !== 2) {
+                    hitsCell = `<span class="col-hits"></span>`;
+                    diffCell = config.showDiff ? `<span class="col-diff"></span>` : '';
+                    pbCell = config.showPb ? `<span class="col-pb"></span>` : '';
+                    bossTimeCell = config.showBossTimer ? `<span class="col-boss-time"></span>` : '';
+                } else {
+                    hitsCell = `<span class="col-hits">${s.hits}</span>`;
+                    diffCell = config.showDiff ? `<span class="col-diff ${diffClass}">${diffText}</span>` : '';
+                    pbCell = config.showPb ? `<span class="col-pb">${s.pb}</span>` : '';
+                    bossTimeCell = config.showBossTimer ? `<span class="col-boss-time">${s.bossTime || ''}</span>` : '';
+                }
+
+                let phaseRows = '';
+                if (config.showBossTimer && s.phases && s.phases.length > 1 && !s.isParent) {
+                    phaseRows = s.phases.map(p => {
+                        const tcls = p.isTransition ? ' transition' : '';
+                        const diff = config.showDiff ? `<span class="col-diff"></span>` : '';
+                        const pb = config.showPb ? `<span class="col-pb"></span>` : '';
+                        const bt = config.showBossTimer ? `<span class="col-boss-time">${p.time || ''}</span>` : '';
+                        return `<div class="split-row phase-row${tcls}" style="grid-template-columns: ${cols}">
+                            <span class="col-name">${escapeHtml(p.label || '')}</span>
+                            <span class="col-hits">${p.hits}</span>
+                            ${diff}${pb}${bt}
+                        </div>`;
+                    }).join('');
+                }
+
+                return `<div class="split-row${parent}${current}${cleared}${hit}${dpbhighlight}${collapsedClass}${inactiveClass}" style="grid-template-columns: ${cols}">
+                    <span class="col-name">${nameHtml}</span>
+                    ${hitsCell}
+                    ${diffCell}
+                    ${pbCell}
+                    ${bossTimeCell}
+                </div>${phaseRows}`;
+            }
+
+            applyLayout();
+            connect();
+        })();
+    </script>
+</body>
+
+</html>
