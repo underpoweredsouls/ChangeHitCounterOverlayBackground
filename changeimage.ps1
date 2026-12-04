@@ -169,4 +169,5 @@ while ($true) {
     Start-Sleep -Milliseconds 250
 }
 
-Remove-Item * -Include *.txt
+Remove-Item ".\currentimage.txt"
+Remove-Item ".\log.txt"
