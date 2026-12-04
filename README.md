@@ -30,7 +30,6 @@ It also includes a simple batch script that launches both the executable and the
 - Takes up around 40MB of RAM, which increases with added images.
 - Window is resizable and layout responsively adjusts.
 - Intermediary text files only exist at runtime.
-- I recommend having a separate folder for the project, as the PowerShell script deletes all .txt files in its directory just before shutting down.
 - Due to hardcoded relative file/folder names and paths, I recommend to not rename any folder or file nor to move anything without changing the script and C code (latter requires recompiling).
 
 ## How I Built It
