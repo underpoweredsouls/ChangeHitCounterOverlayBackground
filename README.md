@@ -24,9 +24,14 @@ It also includes a simple batch script that launches both the executable and the
 
 ## Notes and Disclosures
 
-- Currently, only Windows is supported. A Linux-compatible fork may be added later.
-- The C source code and script files are LLM-assisted.
-- 
+- Takes up around 40MB of RAM, which increases with added images.
+- Window is resizable and layout responsively adjusts.
+- Intermediary text files only exist at runtime.
+- Due to hardcoded relative file/folder names and paths, I recommend to not rename any folder or file nor to move anything without changing the script and C code (latter requires recompiling).
+
+## Video Showcase
+
+https://github.com/user-attachments/assets/bd72e28f-25ea-4a98-ae11-65a1d52ee930
 
 ## How I Built It
 
