@@ -1,9 +1,73 @@
+#define CloseWindow CloseWindowWin32
+#define Rectangle RectangleWin32
+#define ShowCursor ShowCursorWin32
+#define DrawText DrawTextWin32
+#define DrawTextEx DrawTextExWin32
+#define LoadImage LoadImageWin32
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+
+#include <windows.h>
+
+#undef CloseWindow
+#undef Rectangle
+#undef ShowCursor
+#undef DrawText
+#undef DrawTextEx
+#undef LoadImage
+
 #include "raylib.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
 #include <threads.h>
+
+#define MAX_LOAD_THREADS get_cpu_threads()
+
+#define TARGET_FPS 60
+#define STARTING_IMAGES_PER_FRAME 8
+#define MIN_IMAGES_PER_FRAME 1
+#define STABLE_FRAMES_REQUIRED 3
+#define TARGET_FRAME_TIME (1.0 / (double)TARGET_FPS)
+#define WORK_STUTTER_THRESHOLD (TARGET_FRAME_TIME * 0.93)
+#define FRAME_STUTTER_THRESHOLD (TARGET_FRAME_TIME * 1.35)
+#define SEVERE_STUTTER_THRESHOLD (TARGET_FRAME_TIME * 2.0)
+
+int get_cpu_threads(void)
+{
+    static int cachedThreads = 0;
+    if (cachedThreads > 0)
+        return cachedThreads;
+
+    SYSTEM_INFO sysinfo;
+    GetSystemInfo(&sysinfo);
+
+    if (sysinfo.dwNumberOfProcessors <= 1)
+        cachedThreads = 1;
+    else
+        cachedThreads = (int)((sysinfo.dwNumberOfProcessors * 3) / 4);
+
+    if (cachedThreads < 1)
+        cachedThreads = 1;
+
+    return cachedThreads;
+}
+
+// #define DEBUG
+
+#ifdef DEBUG
+#define PrintRunTime printRunTime()
+#endif
+
+clock_t programStart;
+void printRunTime()
+{
+    clock_t currentRunTime = clock();
+    printf("current run time: %lf\n", (double)(currentRunTime - programStart));
+}
 
 static const unsigned char refreshIconBytes[] = {
 #embed "./assets/refreshicon.png"
@@ -27,6 +91,48 @@ typedef struct
     Vector2 refreshButton;
 } Buttons;
 Buttons buttons;
+
+typedef struct
+{
+    int imagesPerFrame;
+    int stableFrames;
+    int postStableStutters;
+    bool stabilized;
+} LoadThrottleState;
+
+typedef struct ImageLoadSession ImageLoadSession;
+
+typedef struct
+{
+    thrd_t thread;
+    cnd_t wakeCond;
+    bool condInitialized;
+    bool wake;
+    bool created;
+    ImageLoadSession *session;
+} LoadWorkerSlot;
+
+struct ImageLoadSession
+{
+    CharacterCard *cards;
+    Image *images;
+    int cardsCount;
+    int nextLoadIndex;
+
+    int batchNext;
+    int batchEnd;
+    int batchRemaining;
+    bool stop;
+    bool active;
+
+    mtx_t mutex;
+    cnd_t doneCond;
+    bool syncInitialized;
+
+    LoadWorkerSlot *workers;
+    int workerCount;
+    int maxCpuThreads;
+};
 
 float CARD_WIDTH = 200.0f;
 int NUM_COLUMNS = 1;
@@ -153,137 +259,397 @@ static void FreeCharacters(CharacterCard **cards, char ***names, int *count)
     *count = 0;
 }
 
-typedef struct
+static int LoadWorkerEntry(void *arg)
 {
-    CharacterCard *cards;
-    Image *images;
-    int count;
-    int nextIndex;
-    mtx_t mutex;
-} ImageLoadJob;
-
-static int LoadImagesWorker(void *arg)
-{
-    ImageLoadJob *job = (ImageLoadJob *)arg;
-    char assetPath[300];
+    LoadWorkerSlot *slot = (LoadWorkerSlot *)arg;
+    ImageLoadSession *session = slot->session;
+    char assetPath[512];
 
     while (true)
     {
-        mtx_lock(&job->mutex);
-        int idx = job->nextIndex++;
-        mtx_unlock(&job->mutex);
+        mtx_lock(&session->mutex);
+        while (!slot->wake && !session->stop)
+            cnd_wait(&slot->wakeCond, &session->mutex);
 
-        if (idx >= job->count)
+        if (session->stop)
+        {
+            mtx_unlock(&session->mutex);
             break;
+        }
 
-        snprintf(assetPath, sizeof(assetPath), "./assets/images/%s", job->cards[idx].name);
-        job->images[idx] = LoadImage(assetPath);
+        slot->wake = false;
+
+        while (session->batchNext < session->batchEnd)
+        {
+            int idx = session->batchNext++;
+            mtx_unlock(&session->mutex);
+
+            snprintf(assetPath, sizeof(assetPath), "./assets/images/%s", session->cards[idx].name);
+            session->images[idx] = LoadImage(assetPath);
+
+            mtx_lock(&session->mutex);
+            session->batchRemaining--;
+            if (session->batchRemaining == 0)
+                cnd_signal(&session->doneCond);
+        }
+
+        mtx_unlock(&session->mutex);
     }
 
     return 0;
 }
 
+static void DestroyImageLoadSession(ImageLoadSession *session)
+{
+    if (session == NULL)
+        return;
+
+    if (session->syncInitialized)
+    {
+        if (session->workers != NULL && session->workerCount > 0)
+        {
+            mtx_lock(&session->mutex);
+            session->stop = true;
+            for (int w = 0; w < session->workerCount; w++)
+            {
+                if (session->workers[w].created)
+                {
+                    session->workers[w].wake = true;
+                    cnd_signal(&session->workers[w].wakeCond);
+                }
+            }
+            mtx_unlock(&session->mutex);
+
+            for (int w = 0; w < session->workerCount; w++)
+            {
+                if (session->workers[w].created)
+                    thrd_join(session->workers[w].thread, NULL);
+                if (session->workers[w].condInitialized)
+                    cnd_destroy(&session->workers[w].wakeCond);
+            }
+        }
+
+        cnd_destroy(&session->doneCond);
+        mtx_destroy(&session->mutex);
+        session->syncInitialized = false;
+    }
+
+    if (session->workers != NULL)
+    {
+        free(session->workers);
+        session->workers = NULL;
+    }
+
+    if (session->images != NULL)
+    {
+        for (int i = 0; i < session->cardsCount; i++)
+        {
+            if (session->images[i].data != NULL)
+                UnloadImage(session->images[i]);
+        }
+        free(session->images);
+        session->images = NULL;
+    }
+
+    memset(session, 0, sizeof(*session));
+}
+
+static void InitImageLoadSession(ImageLoadSession *session, CharacterCard *cards, int cardsCount, int maxImagesPerFrame)
+{
+    DestroyImageLoadSession(session);
+
+    if (cardsCount <= 0 || cards == NULL)
+        return;
+
+    session->cards = cards;
+    session->cardsCount = cardsCount;
+    session->nextLoadIndex = 0;
+    session->active = true;
+    session->maxCpuThreads = MAX_LOAD_THREADS;
+
+    session->images = (Image *)calloc((size_t)cardsCount, sizeof(Image));
+    if (session->images == NULL)
+    {
+        perror("Memory allocation failed");
+        exit(EXIT_FAILURE);
+    }
+
+    // Only create as many worker threads as needed for the largest batch and available cores.
+    int maxBatchPossible = (cardsCount < maxImagesPerFrame) ? cardsCount : maxImagesPerFrame;
+    if (maxBatchPossible < 1)
+        maxBatchPossible = 1;
+
+    int desiredTotalThreads = (maxBatchPossible < session->maxCpuThreads) ? maxBatchPossible : session->maxCpuThreads;
+    int desiredWorkers = (desiredTotalThreads > 1) ? (desiredTotalThreads - 1) : 0;
+
+    if (desiredWorkers > 0 && mtx_init(&session->mutex, mtx_plain) == thrd_success)
+    {
+        if (cnd_init(&session->doneCond) == thrd_success)
+        {
+            session->syncInitialized = true;
+            session->workers = (LoadWorkerSlot *)calloc((size_t)desiredWorkers, sizeof(LoadWorkerSlot));
+            if (session->workers != NULL)
+            {
+                session->workerCount = desiredWorkers;
+                for (int w = 0; w < desiredWorkers; w++)
+                {
+                    session->workers[w].session = session;
+                    session->workers[w].wake = false;
+                    if (cnd_init(&session->workers[w].wakeCond) == thrd_success)
+                    {
+                        session->workers[w].condInitialized = true;
+                        if (thrd_create(&session->workers[w].thread, LoadWorkerEntry, &session->workers[w]) == thrd_success)
+                            session->workers[w].created = true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            mtx_destroy(&session->mutex);
+        }
+    }
+}
+
+static int LoadNextImageBatch(ImageLoadSession *session, int maxBatchCount)
+{
+    if (session == NULL || !session->active || session->nextLoadIndex >= session->cardsCount)
+        return 0;
+
+    int remaining = session->cardsCount - session->nextLoadIndex;
+    int batchCount = (remaining < maxBatchCount) ? remaining : maxBatchCount;
+    if (batchCount <= 0)
+        return 0;
+
+    int startIdx = session->nextLoadIndex;
+    int endIdx = startIdx + batchCount;
+
+    // Wake only as many worker threads as necessary for this frame's batch.
+    int neededTotalThreads = (batchCount < session->maxCpuThreads) ? batchCount : session->maxCpuThreads;
+    int neededWorkers = (neededTotalThreads > 1) ? (neededTotalThreads - 1) : 0;
+
+    if (session->syncInitialized && neededWorkers > 0 && session->workers != NULL)
+    {
+        mtx_lock(&session->mutex);
+        session->batchNext = startIdx;
+        session->batchEnd = endIdx;
+        session->batchRemaining = batchCount;
+
+        int woken = 0;
+        for (int w = 0; w < session->workerCount && woken < neededWorkers; w++)
+        {
+            if (session->workers[w].created)
+            {
+                session->workers[w].wake = true;
+                cnd_signal(&session->workers[w].wakeCond);
+                woken++;
+            }
+        }
+        mtx_unlock(&session->mutex);
+
+        char assetPath[512];
+        while (true)
+        {
+            mtx_lock(&session->mutex);
+            if (session->batchNext >= session->batchEnd)
+            {
+                mtx_unlock(&session->mutex);
+                break;
+            }
+            int idx = session->batchNext++;
+            mtx_unlock(&session->mutex);
+
+            snprintf(assetPath, sizeof(assetPath), "./assets/images/%s", session->cards[idx].name);
+            session->images[idx] = LoadImage(assetPath);
+
+            mtx_lock(&session->mutex);
+            session->batchRemaining--;
+            if (session->batchRemaining == 0)
+                cnd_signal(&session->doneCond);
+            mtx_unlock(&session->mutex);
+        }
+
+        mtx_lock(&session->mutex);
+        while (session->batchRemaining > 0)
+            cnd_wait(&session->doneCond, &session->mutex);
+        mtx_unlock(&session->mutex);
+    }
+    else
+    {
+        char assetPath[512];
+        for (int idx = startIdx; idx < endIdx; idx++)
+        {
+            snprintf(assetPath, sizeof(assetPath), "./assets/images/%s", session->cards[idx].name);
+            session->images[idx] = LoadImage(assetPath);
+        }
+    }
+
+    for (int idx = startIdx; idx < endIdx; idx++)
+    {
+        if (session->images[idx].data != NULL)
+        {
+            session->cards[idx].texture = LoadTextureFromImage(session->images[idx]);
+            session->cards[idx].loaded = (session->cards[idx].texture.id != 0 && session->cards[idx].texture.width > 0);
+            UnloadImage(session->images[idx]);
+            session->images[idx] = (Image){0};
+        }
+        else
+        {
+            session->cards[idx].loaded = false;
+        }
+    }
+
+    session->nextLoadIndex = endIdx;
+
+    if (session->nextLoadIndex >= session->cardsCount)
+    {
+        int totalLoadedCards = session->cardsCount;
+        DestroyImageLoadSession(session);
+#ifdef DEBUG
+        PrintRunTime;
+        printf("Finished loading %d cards\n", totalLoadedCards);
+#else
+        (void)totalLoadedCards;
+#endif
+    }
+
+    return batchCount;
+}
+
+static void UpdateLoadThrottle(
+    LoadThrottleState *throttle,
+    int loadedThisFrame,
+    double workTime,
+    double frameDuration,
+    bool isFirstFrame)
+{
+    if (loadedThisFrame <= 0)
+        return;
+
+    bool severeStutter = (workTime > SEVERE_STUTTER_THRESHOLD) ||
+                         (!isFirstFrame && frameDuration > SEVERE_STUTTER_THRESHOLD);
+    bool stutter = severeStutter ||
+                   (workTime > WORK_STUTTER_THRESHOLD) ||
+                   (!isFirstFrame && frameDuration > FRAME_STUTTER_THRESHOLD);
+
+    if (!throttle->stabilized)
+    {
+        if (stutter)
+        {
+            throttle->stableFrames = 0;
+
+            int reduced = severeStutter ? (loadedThisFrame / 2) : (loadedThisFrame - 1);
+            if (reduced < MIN_IMAGES_PER_FRAME)
+                reduced = MIN_IMAGES_PER_FRAME;
+
+            if (reduced < throttle->imagesPerFrame)
+            {
+                throttle->imagesPerFrame = reduced;
+#ifdef DEBUG
+                printf("Frame stutter (work: %.2fms, total: %.2fms) -> images/frame = %d\n",
+                       workTime * 1000.0, frameDuration * 1000.0, throttle->imagesPerFrame);
+#endif
+            }
+
+            if (throttle->imagesPerFrame <= MIN_IMAGES_PER_FRAME)
+            {
+                throttle->imagesPerFrame = MIN_IMAGES_PER_FRAME;
+                throttle->stabilized = true;
+#ifdef DEBUG
+                printf("Images/frame stabilized at %d\n", throttle->imagesPerFrame);
+#endif
+            }
+        }
+        else if (loadedThisFrame == throttle->imagesPerFrame)
+        {
+            throttle->stableFrames++;
+            if (throttle->stableFrames >= STABLE_FRAMES_REQUIRED)
+            {
+                throttle->stabilized = true;
+#ifdef DEBUG
+                printf("Images/frame stabilized at %d\n", throttle->imagesPerFrame);
+#endif
+            }
+        }
+    }
+    else if (throttle->imagesPerFrame > MIN_IMAGES_PER_FRAME)
+    {
+        if (stutter)
+        {
+            throttle->postStableStutters++;
+            if (throttle->postStableStutters >= 2)
+            {
+                int reduced = severeStutter ? (loadedThisFrame / 2) : (loadedThisFrame - 1);
+                if (reduced < MIN_IMAGES_PER_FRAME)
+                    reduced = MIN_IMAGES_PER_FRAME;
+
+                if (reduced < throttle->imagesPerFrame)
+                {
+                    throttle->imagesPerFrame = reduced;
+                    throttle->postStableStutters = 0;
+                    throttle->stableFrames = 0;
+                    throttle->stabilized = (throttle->imagesPerFrame <= MIN_IMAGES_PER_FRAME);
+#ifdef DEBUG
+                    printf("Post-stabilization stutter -> images/frame = %d\n", throttle->imagesPerFrame);
+#endif
+                }
+            }
+        }
+        else
+        {
+            throttle->postStableStutters = 0;
+        }
+    }
+}
+
 static void RefreshCharacters(
     CharacterCard **cards,
     char ***names,
-    int *count,
+    int *cardsCount,
     int *selectedIndex,
     int windowWidth,
     int windowHeight,
     float *totalHeight,
     float *maxScroll,
-    float *scrollY)
+    float *scrollY,
+    ImageLoadSession *loadSession,
+    int imagesPerFrame)
 {
     char prevSelected[256] = {0};
-    bool hadSelection = (*selectedIndex >= 0 && *selectedIndex < *count && *cards != NULL);
+    bool hadSelection = (*selectedIndex >= 0 && *selectedIndex < *cardsCount && *cards != NULL);
     if (hadSelection)
         snprintf(prevSelected, sizeof(prevSelected), "%s", (*cards)[*selectedIndex].name);
 
-    FreeCharacters(cards, names, count);
+    DestroyImageLoadSession(loadSession);
+    FreeCharacters(cards, names, cardsCount);
 
-    *names = createImageArr(count);
+    *names = createImageArr(cardsCount);
 
-    if (*count > 0)
+    if (*cardsCount > 0)
     {
-        *cards = (CharacterCard *)calloc((size_t)(*count), sizeof(CharacterCard));
+        *cards = (CharacterCard *)calloc((size_t)(*cardsCount), sizeof(CharacterCard));
         if (*cards == NULL)
         {
             perror("Memory allocation failed");
             exit(EXIT_FAILURE);
         }
 
-        Image *images = (Image *)calloc((size_t)(*count), sizeof(Image));
-        if (images == NULL)
-        {
-            perror("Memory allocation failed");
-            exit(EXIT_FAILURE);
-        }
-
-        for (int i = 0; i < *count; i++)
+        for (int i = 0; i < *cardsCount; i++)
             (*cards)[i].name = (*names)[i];
 
-        ImageLoadJob job = {
-            .cards = *cards,
-            .images = images,
-            .count = *count,
-            .nextIndex = 0};
-
-        if (mtx_init(&job.mutex, mtx_plain) == thrd_success)
-        {
-            enum
-            {
-                MAX_LOAD_THREADS = 8
-            };
-            int totalWorkers = (*count < MAX_LOAD_THREADS) ? *count : MAX_LOAD_THREADS;
-            thrd_t threads[MAX_LOAD_THREADS];
-            int created = 0;
-
-            for (int t = 0; t < totalWorkers - 1; t++)
-                if (thrd_create(&threads[created], LoadImagesWorker, &job) == thrd_success)
-                    created++;
-
-            LoadImagesWorker(&job);
-
-            for (int t = 0; t < created; t++)
-                thrd_join(threads[t], NULL);
-
-            mtx_destroy(&job.mutex);
-        }
-        else
-        {
-            char assetPath[300];
-            for (int i = 0; i < *count; i++)
-            {
-                snprintf(assetPath, sizeof(assetPath), "./assets/images/%s", (*cards)[i].name);
-                images[i] = LoadImage(assetPath);
-            }
-        }
-
-        for (int i = 0; i < *count; i++)
-        {
-            if (images[i].data != NULL)
-            {
-                (*cards)[i].texture = LoadTextureFromImage(images[i]);
-                (*cards)[i].loaded = ((*cards)[i].texture.id != 0 && (*cards)[i].texture.width > 0);
-                UnloadImage(images[i]);
-            }
-            else
-                (*cards)[i].loaded = false;
-        }
-
-        free(images);
+        InitImageLoadSession(loadSession, *cards, *cardsCount, imagesPerFrame);
     }
 
     *selectedIndex = -1;
     if (hadSelection)
-        for (int i = 0; i < *count; i++)
+        for (int i = 0; i < *cardsCount; i++)
             if (strcmp((*cards)[i].name, prevSelected) == 0)
             {
                 *selectedIndex = i;
                 break;
             }
 
-    *totalHeight = BuildLayout(*cards, (size_t)(*count), windowWidth, &NUM_COLUMNS, &CARD_WIDTH);
+    *totalHeight = BuildLayout(*cards, (size_t)(*cardsCount), windowWidth, &NUM_COLUMNS, &CARD_WIDTH);
     *maxScroll = (*totalHeight > (float)windowHeight) ? (*totalHeight - (float)windowHeight) : 0.0f;
     if (*scrollY > *maxScroll)
         *scrollY = *maxScroll;
@@ -292,23 +658,32 @@ static void RefreshCharacters(
 void printCurrentImage(CharacterCard *cards, int selectedIndex)
 {
     FILE *currentImage = fopen("currentimage.txt", "w");
-
-    rewind(currentImage);
-    fprintf(currentImage, "%s", (char *)cards[selectedIndex].name);
-    fclose(currentImage);
+    if (currentImage != NULL)
+    {
+        fprintf(currentImage, "%s", cards[selectedIndex].name);
+        fclose(currentImage);
+    }
 }
 
 int main(void)
 {
-    freopen("log.txt", "w", stdout);
+    programStart = clock();
 
-    fopen("currentimage.txt", "w");
+#ifdef DEBUG
+    printf("AMOUNT OF MACHINE'S CPU CORES: %d\n", MAX_LOAD_THREADS);
+#else
+    freopen("log.txt", "w", stdout);
+#endif
+
+    FILE *initFile = fopen("currentimage.txt", "w");
+    if (initFile != NULL)
+        fclose(initFile);
 
     srand((unsigned int)time(NULL));
     SetConfigFlags(FLAG_WINDOW_TRANSPARENT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIDDEN);
 
-    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "process");
-    SetTargetFPS(30);
+    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "ChangeHitCounterOverlayBackground");
+    SetTargetFPS(TARGET_FPS);
 
     WINDOW_WIDTH = GetScreenWidth();
     WINDOW_HEIGHT = GetScreenHeight();
@@ -320,7 +695,16 @@ int main(void)
     float scrollY = 0.0f;
     int selectedIndex = -1;
 
-    Texture2D refresh = LoadTextureFromImage(LoadImageFromMemory(".png", refreshIconBytes, (int)sizeof refreshIconBytes)); // 214 x 236
+    Image refreshImg = LoadImageFromMemory(".png", refreshIconBytes, (int)sizeof refreshIconBytes);
+    Texture2D refresh = LoadTextureFromImage(refreshImg); // 214 x 236
+    UnloadImage(refreshImg);
+
+    ImageLoadSession loadSession = {0};
+    LoadThrottleState loadThrottle = {
+        .imagesPerFrame = STARTING_IMAGES_PER_FRAME,
+        .stableFrames = 0,
+        .postStableStutters = 0,
+        .stabilized = false};
 
     RefreshCharacters(
         &cards,
@@ -331,7 +715,9 @@ int main(void)
         WINDOW_HEIGHT,
         &totalHeight,
         &maxScroll,
-        &scrollY);
+        &scrollY,
+        &loadSession,
+        loadThrottle.imagesPerFrame);
 
     ComputeRngButtonRect(WINDOW_WIDTH);
     Rectangle rngButton = buttons.rngButton;
@@ -344,11 +730,27 @@ int main(void)
 
     while (!WindowShouldClose())
     {
+        double frameStart = GetTime();
+        bool resizedThisFrame = false;
+        bool refreshedThisFrame = false;
+
+        int loadedThisFrame = LoadNextImageBatch(&loadSession, loadThrottle.imagesPerFrame);
+        if (loadedThisFrame > 0)
+        {
+            totalHeight = BuildLayout(cards, (size_t)CHARACTER_COUNT, WINDOW_WIDTH, &NUM_COLUMNS, &CARD_WIDTH);
+            maxScroll = (totalHeight > (float)WINDOW_HEIGHT) ? (totalHeight - (float)WINDOW_HEIGHT) : 0.0f;
+            if (scrollY > maxScroll)
+                scrollY = maxScroll;
+        }
+
+        BeginDrawing();
+
         int currentWidth = GetScreenWidth();
         int currentHeight = GetScreenHeight();
 
         if (currentWidth != WINDOW_WIDTH || currentHeight != WINDOW_HEIGHT)
         {
+            resizedThisFrame = true;
             WINDOW_WIDTH = currentWidth;
             WINDOW_HEIGHT = currentHeight;
 
@@ -412,6 +814,7 @@ int main(void)
         }
         else if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && refreshHover) || IsKeyPressed(KEY_R))
         {
+            refreshedThisFrame = true;
             RefreshCharacters(
                 &cards,
                 &CHARACTER_NAMES,
@@ -421,10 +824,11 @@ int main(void)
                 WINDOW_HEIGHT,
                 &totalHeight,
                 &maxScroll,
-                &scrollY);
+                &scrollY,
+                &loadSession,
+                loadThrottle.imagesPerFrame);
         }
 
-        BeginDrawing();
         ClearBackground(BLANK);
 
         for (size_t i = 0; i < (size_t)CHARACTER_COUNT; i++)
@@ -472,7 +876,12 @@ int main(void)
         if (refreshHover)
             DrawTextureEx(refresh, (Vector2){refreshButton.x, refreshButton.y}, 0.0f, 0.25f, PINK);
 
+        double workTime = GetTime() - frameStart;
         EndDrawing();
+        double frameDuration = GetTime() - frameStart;
+
+        if (loadedThisFrame > 0 && !resizedThisFrame && !refreshedThisFrame)
+            UpdateLoadThrottle(&loadThrottle, loadedThisFrame, workTime, frameDuration, firstframe);
 
         if (firstframe)
         {
@@ -481,6 +890,7 @@ int main(void)
         }
     }
 
+    DestroyImageLoadSession(&loadSession);
     FreeCharacters(&cards, &CHARACTER_NAMES, &CHARACTER_COUNT);
     UnloadTexture(refresh);
 

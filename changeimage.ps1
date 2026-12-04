@@ -1,16 +1,8 @@
 param (
-    [string]$SourceName = "What your Overlay.html OBS Browser Source is called inside OBS",
-    [string]$HostUri = "format: ws://localhost:port . usually: ws://127.0.0.1:4455",
-    [string]$Password = "a5biEsf97XKQPOGV"
-)                                                                 
-
-#Full example:
-
-#param (
-#    [string]$SourceName = "hitOverlay",
-#    [string]$HostUri = "ws://127.0.0.1:4455",
-#    [string]$Password = "a5biEsf97XKQPOGV"
-#)
+    [string]$SourceName = "hitOverlay",
+    [string]$HostUri = "ws://127.0.0.1:4455",
+    [string]$Password = "b4atQeb48IYQULVS"
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -166,8 +158,8 @@ while ($true) {
             Write-Warning "Updated Overlay.html, but could not refresh OBS source '$SourceName': $_"
         }
     }
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 100
 }
 
-Remove-Item ".\currentimage.txt"
 Remove-Item ".\log.txt"
+Remove-Item ".\currentimage.txt"
